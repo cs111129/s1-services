@@ -4912,26 +4912,13 @@ function validateSetConfig(o) {
           return;
         }
 
-        // ★★ CR-20261127-01：远程改 WiFi（设备 1.3.23+，30s 连不上自动回滚）
-        //   ★ 这里只**入队**；白名单/二次确认在 S2 管理端 ✓
-        //   ★ 校验：ssid 1~31 字节、pass <64 字节（空 = 开放网络）
+        // ★★ CR-20261127-01 已下架（2026-11-30 用户拍板）：**远程输密码换网不做了** ✗
+        //   理由：改 NVS + 断链路 + 失败回滚三重风险，代价是设备可能永久失联；
+        //   门店换网一年一两次、现场一定有人 ⇒ 用「设备配网扫码」更稳。
+        //   ★ 设备端 1.3.52 起收到 set_wifi 也只记日志、不执行；这里直接拒绝，避免误用。
         if (action === 'set_wifi') {
-          const ssid = String(o.ssid || '').trim();
-          const pass = String(o.pass || '');
-          if (!ssid) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, error: '缺少 ssid' }));
-            return;
-          }
-          if (Buffer.byteLength(ssid, 'utf8') > 31 || Buffer.byteLength(pass, 'utf8') > 64) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, error: 'ssid/pass 超长（ssid≤31B, pass≤64B）' }));
-            return;
-          }
-          camCmdQueue[dev] = { cmd: 'set_wifi', ts: Date.now(), ssid: ssid, pass: pass };
-          log(`cam 改 WiFi 入队 -> ${dev} ssid="${ssid}"（设备会试连 30s，失败自动回滚）`);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: true, cmd: 'set_wifi', ssid: ssid }));
+          res.writeHead(410, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: '该功能已下架：请到设备旁扫码配网，或切到已保存的网络（set_wifi_saved）' }));
           return;
         }
 
