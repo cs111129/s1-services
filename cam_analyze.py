@@ -1095,6 +1095,18 @@ def main():
         log(f"目录不存在: {batch_dir}")
         sys.exit(1)
 
+    # ★ CR-20261127-03：设备上报的「拍摄时刻 / 开机毫秒」（老固件没有这个文件 ⇒ 0）
+    _cap = {}
+    try:
+        _cp = os.path.join(batch_dir, "_captured.json")
+        if os.path.isfile(_cp):
+            _cap = json.load(open(_cp, encoding="utf-8"))
+    except Exception as _e:
+        log("读 _captured.json 失败: %s" % _e)
+    captured_at = int(_cap.get("captured_at") or 0)
+    uptime_ms = int(_cap.get("uptime_ms") or 0)
+    log("拍摄时刻: captured_at=%s uptime_ms=%s" % (captured_at, uptime_ms))
+
     # 1. 收集图片（按文件名排序保证时序）与录音
     imgs = sorted(
         str(p) for p in Path(batch_dir).glob("snap_*.jpg")
@@ -1266,6 +1278,8 @@ def main():
         "name": binding.get("name"),
         "position": binding.get("position"),
         "ts": int(time.time() * 1000),
+        "captured_at": captured_at,          # ★ 录制开始时刻（epoch 秒；0=设备时间不可信）
+        "uptime_ms": uptime_ms,              # ★ 录制开始时设备开机毫秒
         "frame_count": len(imgs),
         "image_analysis": vision,
         "audio_text": audio_text,

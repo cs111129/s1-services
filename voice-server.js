@@ -352,9 +352,16 @@ function concatWav(files, outPath) {
   return true;
 }
 
-function finalizeParts(batchDir, batch, device_id, sop_id, interval_ms, effDev) {
+function finalizeParts(batchDir, batch, device_id, sop_id, interval_ms, effDev, captured_at, uptime_ms) {
   const finMarker = path.join(batchDir, '_finalized');
   if (fs.existsSync(finMarker)) return { already: true };
+  // ★ CR-20261127-03：拍摄时刻（part 0 已落过就沿用，避免后续 part 带 0 覆盖）
+  try {
+    const capFile = path.join(batchDir, '_captured.json');
+    if ((captured_at || uptime_ms) && !fs.existsSync(capFile)) {
+      fs.writeFileSync(capFile, JSON.stringify({ captured_at: captured_at || 0, uptime_ms: uptime_ms || 0, device_id: device_id || '' }));
+    }
+  } catch (e) {}
   const partDirs = fs.readdirSync(batchDir).filter(function (d) { return /^part_\d+$/.test(d); })
     .sort(function (a, b) { return parseInt(a.slice(5), 10) - parseInt(b.slice(5), 10); });
   const wavFiles = [];
@@ -430,13 +437,21 @@ function finalizeParts(batchDir, batch, device_id, sop_id, interval_ms, effDev) 
 
 function handlePartUpload(res, parts, opts) {
   const device_id = opts.device_id, rawBatch = opts.rawBatch, partIdx = opts.partIdx,
-        partTot = opts.partTot, sop_id = opts.sop_id, interval_ms = opts.interval_ms, effDev = opts.effDev;
+        partTot = opts.partTot, sop_id = opts.sop_id, interval_ms = opts.interval_ms, effDev = opts.effDev,
+        captured_at = opts.captured_at || 0, uptime_ms = opts.uptime_ms || 0;
   try {
     let sess = getPartSession(device_id, rawBatch);
     const batch = sess ? sess.batch : newBatchName(device_id, rawBatch);
     if (!sess) savePartSession(device_id, rawBatch, batch, partTot);
     const batchDir = path.join(CAM_DIR, batch);
     fs.mkdirSync(batchDir, { recursive: true });
+    // ★ part 0 带拍摄时刻 ⇒ 立刻落盘（后续 part 不带，finalize 时沿用）
+    try {
+      const capFile = path.join(batchDir, '_captured.json');
+      if ((captured_at || uptime_ms) && !fs.existsSync(capFile)) {
+        fs.writeFileSync(capFile, JSON.stringify({ captured_at: captured_at, uptime_ms: uptime_ms, device_id: device_id || '' }));
+      }
+    } catch (e) {}
     const finMarker = path.join(batchDir, '_finalized');
     if (fs.existsSync(finMarker)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -451,7 +466,8 @@ function handlePartUpload(res, parts, opts) {
     let n = 0;
     for (const p of parts) {
       if (p.name === 'batch' || p.name === 'device_id' || p.name === 'sop_id' || p.name === 'interval_ms'
-        || p.name === 'secret' || p.name === 'part_index' || p.name === 'part_total' || p.name === 'force') continue;
+        || p.name === 'secret' || p.name === 'part_index' || p.name === 'part_total' || p.name === 'force'
+        || p.name === 'captured_at' || p.name === 'uptime_ms') continue;
       if (p.name === 'upload_log') { fs.writeFileSync(path.join(batchDir, '_upload_log.txt'), p.data); continue; }
       const safe = path.basename(p.name);
       if (!safe) continue;
@@ -462,7 +478,7 @@ function handlePartUpload(res, parts, opts) {
     const done = fs.readdirSync(batchDir).filter(function (f) { return /^_part_\d+\.done$/.test(f); }).length;
     log(`cam-upload 分片: batch=${batch} part=${partIdx + 1}/${partTot} files=${n} done=${done}`);
     let complete = false, fin = null;
-    if (done >= partTot) { fin = finalizeParts(batchDir, batch, device_id, sop_id, interval_ms, effDev); complete = true; }
+    if (done >= partTot) { fin = finalizeParts(batchDir, batch, device_id, sop_id, interval_ms, effDev, captured_at, uptime_ms); complete = true; }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, batch, part_index: partIdx, part_total: partTot,
       received: n, parts_done: done, complete: complete, finalized: fin }));
@@ -5335,6 +5351,11 @@ if (req.method === 'POST' && req.url.split('?')[0] === '/api/tts') {
         // 拍照间隔（41号文档，设备端传实际间隔，缺省兜底 5000ms）
         const intervalPart = parts.find(p => p.name === 'interval_ms');
         const interval_ms = intervalPart ? intervalPart.data.toString().trim() : '';
+        // ★ CR-20261127-03：设备上报「录制开始时刻」和「开机毫秒」（只在 part 0 发）
+        const _capP = parts.find(p => p.name === 'captured_at');
+        const _upP = parts.find(p => p.name === 'uptime_ms');
+        const captured_at = _capP ? (parseInt(_capP.data.toString().trim(), 10) || 0) : 0;
+        const uptime_ms = _upP ? (parseInt(_upP.data.toString().trim(), 10) || 0) : 0;
 
         // ★ CR-20261126-02：分片上传分支
         //   ★ 判据：**带了合法的 part_index/part_total 才走**；不带 ⇒ 下面的老路径一行不改 ✓
@@ -5346,6 +5367,7 @@ if (req.method === 'POST' && req.url.split('?')[0] === '/api/tts') {
           handlePartUpload(res, parts, {
             device_id: device_id, rawBatch: rawBatch, partIdx: _pi, partTot: _pt,
             sop_id: sop_id, interval_ms: interval_ms, effDev: effDev,
+            captured_at: captured_at, uptime_ms: uptime_ms,
           });
           return;
         }
@@ -5355,10 +5377,16 @@ if (req.method === 'POST' && req.url.split('?')[0] === '/api/tts') {
         if (fs.existsSync(batchDir)) fs.rmSync(batchDir, { recursive: true, force: true });
         fs.mkdirSync(batchDir, { recursive: true });
 
+        // ★ 拍摄时刻落盘（cam_analyze 读取后写进记录）
+        try {
+          fs.writeFileSync(path.join(batchDir, '_captured.json'),
+            JSON.stringify({ captured_at: captured_at, uptime_ms: uptime_ms, device_id: device_id || '' }));
+        } catch (e) { log('写 _captured.json 失败: ' + e.message); }
+
         let fileCount = 0;
         for (const p of parts) {
           // 普通字段（batch/device_id 已处理）跳过；其余按 name 作为文件名保存
-          if (p.name === 'batch' || p.name === 'device_id' || p.name === 'sop_id' || p.name === 'interval_ms' || p.name === 'secret') continue;
+          if (p.name === 'batch' || p.name === 'device_id' || p.name === 'sop_id' || p.name === 'interval_ms' || p.name === 'secret' || p.name === 'captured_at' || p.name === 'uptime_ms') continue;
           // upload_log 是纯文本元信息（37号文档），写到 _upload_log.txt 供 cam_analyze 解析入库，不计入文件数
           if (p.name === 'upload_log') {
             fs.writeFileSync(path.join(batchDir, '_upload_log.txt'), p.data);
