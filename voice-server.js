@@ -4205,6 +4205,47 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // CR-20261207-02（2026-12-07）：批量上报 /api/duty/ack（与 report 同一套鉴权/转发）
+  //   为什么必须单独一条：nginx 的 duty 路由是枚举的（pull|report）
+  //   ⇒ 不加这条 = 设备拿到 nginx 的 HTML 404（设备端真机实测就是这样）
+  //   用验过密钥的 dev 覆盖 body 里的 device_id（同 report，这是安全核心）
+  if (req.method === 'POST' && req.url === '/api/duty/ack') {
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 65536) try { req.destroy(); } catch (e) {} });
+    req.on('end', () => {
+      let o = {};
+      try { o = JSON.parse(body || '{}'); } catch (e) { o = null; }
+      if (!o) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, err: 'bad_json' })); return; }
+      const dev = pickDeviceId(req, null, o);
+      if (!checkDeviceSecret(pickSecret(req, null, o), dev)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: '设备密钥错误' }));
+        return;
+      }
+      if (!dev) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: '缺少 device_id' }));
+        return;
+      }
+      o.device_id = dev;
+      fetch('https://ai.hiiin.com/api/duty/ack', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + CAM_INGEST_TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify(o),
+        signal: AbortSignal.timeout(15000),
+      }).then(async r => {
+        const txt = await r.text();
+        res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(txt);
+      }).catch(e => {
+        log('⚠️ duty/ack 转发失败 ' + dev + ': ' + e.message);
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'upstream_unavailable', detail: e.message }));
+      });
+    });
+    return;
+  }
+
   // GET /api/cam-sop - 设备端拉 SOP 列表（40号文档，S1 转发 S2 db-api）
   if (req.method === 'GET' && req.url.startsWith('/api/cam-sop')) {
     const q = getQuery(req.url);
