@@ -4035,7 +4035,13 @@ const server = http.createServer(async (req, res) => {
       const dev = pickDeviceId(req, null, o);
       if (!checkDeviceSecret(pickSecret(req, null, o), dev)) { jsonOut(401, { ok: false, error: '设备密钥错误' }); return; }
       if (!dev) { jsonOut(400, { ok: false, error: '缺少 device' }); return; }
-      const evs = Array.isArray(o.events) ? o.events : [];
+      let evs = Array.isArray(o.events) ? o.events : [];
+      // CR-20261208-01：兼容**扁平单条**（{device_id,kind,ymd,hms,zone,rssi,dwell_s}）
+      //   设备端 CR 给的就是这种形状；只认 events 数组会让它 400（实测抓到的）
+      if (!evs.length && (o.kind || o.k)) {
+        evs = [{ date: o.date || o.ymd, time: o.time || o.hms, kind: o.kind || o.k,
+                 zone: o.zone, rssi: o.rssi, dwell_s: (o.dwell_s !== undefined ? o.dwell_s : o.dwell) }];
+      }
       if (!evs.length) { jsonOut(400, { ok: false, error: 'events 不能为空' }); return; }
       try {
         const r = await fetch('https://ai.hiiin.com/api/watch/attendance', {
