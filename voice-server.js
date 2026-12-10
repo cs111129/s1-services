@@ -4252,6 +4252,56 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // ══════════════════════════════════════════════════════════════════════
+  // ★ CR-20261210-01（2026-12-10）：手表「分工」三只只读 GET 的转发
+  //   GET /api/watch/team/depts | people?dept_id= | tasks?employee_id=
+  //   ★ 鉴权与 /api/duty/pull **完全同一条路**：这里验 X-Device-Secret ⇒ 用**验过的**设备号转发 S2
+  //     （不接受 query/body 自报设备号冒名 ✗ —— 这是本端点的安全核心）
+  //   ★★ 上游状态码必须**原样透传**（403 not_manager / forbidden_dept 是设备要显示给用户的语义，
+  //      压成 502 会让设备写"网络错误" ⇒ 用户以为坏了）✗
+  //   ★ nginx：S1 已有 `location ^~ /api/watch/` ⇒ 本组路径无需再加 location ✓
+  //     （S2 侧的白名单是枚举的，那边要单独加 watch/team/ ✓）
+  // ══════════════════════════════════════════════════════════════════════
+  if (req.method === 'GET' && req.url.split('?')[0].startsWith('/api/watch/team/')) {
+    const q = getQuery(req.url);
+    const dev = pickDeviceId(req, q, null);
+    if (!checkDeviceSecret(pickSecret(req, q, null), dev)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, err: 'unauthorized' }));
+      return;
+    }
+    if (!dev) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, err: 'device_id_required' }));
+      return;
+    }
+    const sub = req.url.split('?')[0].slice('/api/watch/team/'.length);
+    if (['depts', 'people', 'tasks'].indexOf(sub) < 0) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, err: 'unknown_route' }));
+      return;
+    }
+    // ★ 只透传两个白名单参数（dept_id / employee_id）—— 其余一律丢掉，
+    //   避免调用方塞奇怪的东西到上游（device_id 由我们写入，覆盖掉自报值 ✓）
+    const ps = new URLSearchParams();
+    ps.set('device_id', dev);
+    ['dept_id', 'employee_id'].forEach(k => { const v = q[k]; if (v !== undefined && v !== '') ps.set(k, String(v)); });
+    const upUrl = 'https://ai.hiiin.com/api/watch/team/' + sub + '?' + ps.toString();
+    fetch(upUrl, {
+      headers: { 'Authorization': 'Bearer ' + CAM_INGEST_TOKEN },
+      signal: AbortSignal.timeout(15000),
+    }).then(async r => {
+      const txt = await r.text();
+      res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(txt);
+    }).catch(e => {
+      log('⚠️ watch/team/' + sub + ' 转发失败 ' + dev + ': ' + e.message);
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, err: 'upstream_unavailable', detail: e.message }));
+    });
+    return;
+  }
+
   // GET /api/cam-sop - 设备端拉 SOP 列表（40号文档，S1 转发 S2 db-api）
   if (req.method === 'GET' && req.url.startsWith('/api/cam-sop')) {
     const q = getQuery(req.url);
