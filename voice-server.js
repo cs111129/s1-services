@@ -4302,6 +4302,51 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // ★ CR-20261210-02（2026-12-10）：手表「催办」——主管催下级某一条待办
+  //   POST /api/watch/team/nudge  {employee_id, task_id, client_id}（device_id 由本端用验过的设备号覆盖）
+  //   ★ 鉴权与 /api/duty/report 同一条路；上游状态码**原样透传**（409 task_closed / no_device、
+  //     429 rate_limited 都是设备要显示给用户的语义，压成 502 就变成"网络错误" ✗）
+  if (req.method === 'POST' && req.url.split('?')[0] === '/api/watch/team/nudge') {
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 65536) try { req.destroy(); } catch (e) {} });
+    req.on('end', () => {
+      let o = {};
+      try { o = JSON.parse(body || '{}'); } catch (e) { o = null; }
+      if (!o) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, err: 'bad_json' })); return; }
+      const dev = pickDeviceId(req, null, o);
+      if (!checkDeviceSecret(pickSecret(req, null, o), dev)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, err: 'unauthorized' }));
+        return;
+      }
+      if (!dev) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, err: 'device_id_required' }));
+        return;
+      }
+      // ★★ 用**验过密钥的**设备号覆盖 body 里的 device_id（不许冒名催办 —— 这是安全核心）
+      o.device_id = dev;
+      // 只留白名单字段，别把整包透传上去
+      const payload = { device_id: dev,
+        employee_id: o.employee_id, task_id: o.task_id, client_id: o.client_id };
+      fetch('https://ai.hiiin.com/api/watch/team/nudge', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + CAM_INGEST_TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      }).then(async r => {
+        const txt = await r.text();
+        res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(txt);
+      }).catch(e => {
+        log('⚠️ watch/team/nudge 转发失败 ' + dev + ': ' + e.message);
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, err: 'upstream_unavailable', detail: e.message }));
+      });
+    });
+    return;
+  }
+
   // GET /api/cam-sop - 设备端拉 SOP 列表（40号文档，S1 转发 S2 db-api）
   if (req.method === 'GET' && req.url.startsWith('/api/cam-sop')) {
     const q = getQuery(req.url);
