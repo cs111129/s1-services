@@ -910,6 +910,8 @@ AUDIO_ANALYSIS_PROMPT = """你是门店现场的会议/沟通记录分析员。�
 - 不评价 SOP、不打分；
 - 不编造录音里没有的内容；没有有效录音时，每张表写一行"本次无有效录音"。"""
 
+_TENCENT_AI_DONE = False  # 本次分析是否已用腾讯超分图喂 AI
+
 SOP_JUDGE_PROMPT = """你是门店 SOP 的教练型研判员。本次材料：
 - ① 按时间顺序连续拍摄的 {{n}} 张现场画面（相邻约 {{interval_sec}} 秒）
 - ② 现场录音转写（可能有同音字/断句错误，按语义理解，不要死抠字眼）
@@ -972,6 +974,29 @@ def call_audio_analysis(key, audio_text, max_tokens=4000):
     """录音分析（纪要 / 关键信息 / 表达问题）——文本模型，不涉及画面。"""
     prompt = AUDIO_ANALYSIS_PROMPT + "\n\n【录音转写】\n" + (audio_text or "(无有效录音)")
     return call_chat(key, prompt, max_tokens=min(max_tokens or 4000, 8000))
+
+
+def _prepare_ai_images(image_paths):
+    """AI 输入图：优先腾讯超分 2x（并写 enh_ 供页面），失败回退本地增强"""
+    global _TENCENT_AI_DONE
+    if os.environ.get("TENCENT_FEED_AI", "1") != "0":
+        try:
+            import tempfile
+            import shutil
+            import tencent_sr
+            outdir = tempfile.mkdtemp(prefix="cam_tc_")
+            outs = tencent_sr.enhance_paths(image_paths, outdir)
+            for src, dst in zip(image_paths, outs):
+                try:
+                    shutil.copyfile(dst, os.path.join(os.path.dirname(src), "enh_" + os.path.basename(src)))
+                except Exception:
+                    pass
+            _TENCENT_AI_DONE = True
+            log("AI 输入：腾讯超分 %d 帧（页面同图）" % len(outs))
+            return outs, {"tencent": True, "n": len(outs)}
+        except Exception as e:
+            log("腾讯超分失败，回退本地增强: %s" % e)
+    return enhance_frames_for_ai(image_paths)
 
 
 def enhance_frames_for_ai(image_paths, batch_tag="batch"):
@@ -1042,8 +1067,9 @@ def enhance_frames_for_ai(image_paths, batch_tag="batch"):
 def call_sop_judge(key, image_paths, audio_text, sop_doc, interval_sec=5,
                    ref_images=None, ref_kind="selfie", max_tokens=100000):
     """照片 × SOP 三层研判（L1/L2/L3）——视觉模型，带录音转写辅助话术判定。"""
-    # ★ 2026-12-11：暗光增强（只喂模型，不改原图）
-    image_paths, _enh_meta = enhance_frames_for_ai(image_paths)
+    # ★ 2026-12-11：优先腾讯超分图喂 AI（失败回退本地暗光增强）
+    global _TENCENT_AI_DONE
+    image_paths, _enh_meta = _prepare_ai_images(image_paths)
     # 超 600 张必须抽帧（平台硬上限）
     if len(image_paths) > MAX_MERGED_FRAMES:
         step = (len(image_paths) + MAX_MERGED_FRAMES - 1) // MAX_MERGED_FRAMES
@@ -1387,7 +1413,7 @@ def main():
 
     # ★ 2026-12-11：新记录自动增强（后台，不阻塞分析）
     #   ENH_ENGINE=tencent（默认，腾讯超分+本地提亮）/ baidu（三连，备用）
-    if os.environ.get("CAM_SOP_ONLY") != "1" and os.environ.get("BAIDU_ENH_AUTO", "1") != "0":
+    if os.environ.get("CAM_SOP_ONLY") != "1" and os.environ.get("BAIDU_ENH_AUTO", "1") != "0" and not _TENCENT_AI_DONE:
         try:
             _engine = os.environ.get("ENH_ENGINE", "tencent").lower()
             _here = os.path.dirname(os.path.abspath(__file__))
