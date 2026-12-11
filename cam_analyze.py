@@ -1014,19 +1014,22 @@ def enhance_frames_for_ai(image_paths, batch_tag="batch"):
             l, a, b = cv2.split(lab)
             l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
             out = cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
-            out = cv2.fastNlMeansDenoisingColored(out, None, 3, 3, 5, 15)
+            # ★ 2026-12-11 修：**不再重降噪**（会把细节磨糊），只做轻度锐化
             blur = cv2.GaussianBlur(out, (0, 0), 1.0)
-            out = cv2.addWeighted(out, 1.25, blur, -0.25, 0)
+            out = cv2.addWeighted(out, 1.15, blur, -0.15, 0)
             dst = os.path.join(outdir, os.path.basename(f))
-            cv2.imwrite(dst, out, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            cv2.imwrite(dst, out, [cv2.IMWRITE_JPEG_QUALITY, 95])
             outs.append(dst)
-            # ★ 同时在批次目录留一份（页面"增强图"开关用）；不改原图
+            # ★ 页面展示用：2x Lanczos + 轻锐化（放大看时不至于糊成一片）；原图不动
             try:
                 if os.environ.get("SAVE_ENH", "1") != "0":
                     src_dir = os.path.dirname(f)
                     base = os.path.basename(f)
                     enh_name = base if base.startswith("enh_") else ("enh_" + base)
-                    cv2.imwrite(os.path.join(src_dir, enh_name), out, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                    big = cv2.resize(out, None, fx=2, fy=2, interpolation=cv2.INTER_LANCZOS4)
+                    b2 = cv2.GaussianBlur(big, (0, 0), 1.2)
+                    big = cv2.addWeighted(big, 1.7, b2, -0.7, 0)
+                    cv2.imwrite(os.path.join(src_dir, enh_name), big, [cv2.IMWRITE_JPEG_QUALITY, 95])
             except Exception:
                 pass
         if not outs:
