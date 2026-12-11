@@ -974,9 +974,67 @@ def call_audio_analysis(key, audio_text, max_tokens=4000):
     return call_chat(key, prompt, max_tokens=min(max_tokens or 4000, 8000))
 
 
+def enhance_frames_for_ai(image_paths, batch_tag="batch"):
+    """★ 2026-12-11：暗光帧增强（只用于**喂模型**，原图不动）
+    批内统一参数：按整批亮度中位数算一个 gamma，保证时序画面亮度一致；
+    CLAHE(clip=2) + 轻降噪 + 轻锐化。失败/缺 cv2 时原样返回。
+    """
+    if os.environ.get("IMG_ENHANCE", "1") == "0":
+        return image_paths, {"enabled": False}
+    try:
+        import cv2
+        import numpy as np
+        import tempfile
+    except Exception as e:
+        log("图像增强跳过（缺 cv2/numpy）: %s" % e)
+        return image_paths, {"enabled": False, "reason": "no_cv2"}
+
+    try:
+        meds = []
+        for f in image_paths[:30]:
+            g = cv2.imread(f, cv2.IMREAD_GRAYSCALE)
+            if g is not None:
+                meds.append(float(np.median(g)))
+        if not meds:
+            return image_paths, {"enabled": False, "reason": "read_fail"}
+        batch_med = float(np.median(meds))
+        # 目标中位亮度 90；gamma<1 提亮。限制在 [0.5, 2.0] 防过曝/压暗
+        gamma = np.log(90.0 / 255.0) / np.log(max(1.0, batch_med) / 255.0)
+        gamma = float(np.clip(gamma, 0.5, 2.0))
+        lut = np.array([((i / 255.0) ** gamma) * 255 for i in range(256)]).astype('uint8')
+
+        outdir = tempfile.mkdtemp(prefix="cam_enh_")
+        outs = []
+        for f in image_paths:
+            img = cv2.imread(f)
+            if img is None:
+                continue
+            out = cv2.LUT(img, lut)
+            lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
+            l, a, b = cv2.split(lab)
+            l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
+            out = cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
+            out = cv2.fastNlMeansDenoisingColored(out, None, 3, 3, 5, 15)
+            blur = cv2.GaussianBlur(out, (0, 0), 1.0)
+            out = cv2.addWeighted(out, 1.25, blur, -0.25, 0)
+            dst = os.path.join(outdir, os.path.basename(f))
+            cv2.imwrite(dst, out, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            outs.append(dst)
+        if not outs:
+            return image_paths, {"enabled": False, "reason": "write_fail"}
+        log("图像增强: %d 帧 → %s（batch_median=%.1f gamma=%.2f）" % (len(outs), outdir, batch_med, gamma))
+        return outs, {"enabled": True, "n": len(outs), "gamma": round(gamma, 3),
+                      "batch_median": round(batch_med, 1), "dir": outdir}
+    except Exception as e:
+        log("图像增强失败（用原图继续）: %s" % e)
+        return image_paths, {"enabled": False, "reason": str(e)}
+
+
 def call_sop_judge(key, image_paths, audio_text, sop_doc, interval_sec=5,
                    ref_images=None, ref_kind="selfie", max_tokens=100000):
     """照片 × SOP 三层研判（L1/L2/L3）——视觉模型，带录音转写辅助话术判定。"""
+    # ★ 2026-12-11：暗光增强（只喂模型，不改原图）
+    image_paths, _enh_meta = enhance_frames_for_ai(image_paths)
     # 超 600 张必须抽帧（平台硬上限）
     if len(image_paths) > MAX_MERGED_FRAMES:
         step = (len(image_paths) + MAX_MERGED_FRAMES - 1) // MAX_MERGED_FRAMES
