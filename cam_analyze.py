@@ -1385,6 +1385,22 @@ def main():
     # 5c. 推送到 S2 ingest（S2 落库后前端才能查到）
     push_ingest(record)
 
+    # ★ 2026-12-11：新记录自动跑百度三连增强（后台，不阻塞分析）
+    #   只在正常分析时触发；SOP 重判（CAM_SOP_ONLY）不重复生成
+    if os.environ.get("CAM_SOP_ONLY") != "1" and os.environ.get("BAIDU_ENH_AUTO", "1") != "0":
+        try:
+            _enh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "baidu_enhance.py")
+            if os.path.exists(_enh):
+                _lf = open("/tmp/baidu_enh_auto.log", "a")
+                subprocess.Popen([sys.executable, _enh, batch_dir],
+                                 stdout=_lf, stderr=subprocess.STDOUT,
+                                 start_new_session=True, close_fds=True)
+                log("百度三连增强已排队（后台）")
+            else:
+                log("百度增强脚本不存在，跳过")
+        except Exception as e:
+            log("百度增强启动失败（忽略）: %s" % e)
+
     # 打印最终 JSON 结果（voice-server.js 可读）
     print(json.dumps(record, ensure_ascii=False))
 
