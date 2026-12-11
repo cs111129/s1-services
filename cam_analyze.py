@@ -1020,6 +1020,15 @@ def enhance_frames_for_ai(image_paths, batch_tag="batch"):
             dst = os.path.join(outdir, os.path.basename(f))
             cv2.imwrite(dst, out, [cv2.IMWRITE_JPEG_QUALITY, 92])
             outs.append(dst)
+            # ★ 同时在批次目录留一份（页面"增强图"开关用）；不改原图
+            try:
+                if os.environ.get("SAVE_ENH", "1") != "0":
+                    src_dir = os.path.dirname(f)
+                    base = os.path.basename(f)
+                    enh_name = base if base.startswith("enh_") else ("enh_" + base)
+                    cv2.imwrite(os.path.join(src_dir, enh_name), out, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            except Exception:
+                pass
         if not outs:
             return image_paths, {"enabled": False, "reason": "write_fail"}
         log("图像增强: %d 帧 → %s（batch_median=%.1f gamma=%.2f）" % (len(outs), outdir, batch_med, gamma))
