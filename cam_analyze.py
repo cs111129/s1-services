@@ -988,7 +988,24 @@ def _prepare_ai_images(image_paths):
             outs = tencent_sr.enhance_paths(image_paths, outdir)
             for src, dst in zip(image_paths, outs):
                 try:
-                    shutil.copyfile(dst, os.path.join(os.path.dirname(src), "enh_" + os.path.basename(src)))
+                    import cv2
+                    import numpy as np
+                    img = cv2.imread(dst)
+                    if img is not None:
+                        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                        med = max(1.0, float(np.median(g)))
+                        gamma = float(np.clip(np.log(90.0 / 255.0) / np.log(med / 255.0), 0.5, 2.0))
+                        lut = np.array([((v / 255.0) ** gamma) * 255 for v in range(256)]).astype('uint8')
+                        out = cv2.LUT(img, lut)
+                        lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
+                        l, a, b = cv2.split(lab)
+                        l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
+                        out = cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
+                        bl = cv2.GaussianBlur(out, (0, 0), 1.0)
+                        out = cv2.addWeighted(out, 1.15, bl, -0.15, 0)
+                        cv2.imwrite(dst, out, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                        cv2.imwrite(os.path.join(os.path.dirname(src), "enh_" + os.path.basename(src)),
+                                    out, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 except Exception:
                     pass
             _TENCENT_AI_DONE = True
